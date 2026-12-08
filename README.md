@@ -1,8 +1,8 @@
 # PHP 8.0+ (PHP-FPM) Security & Payload Encryption Middleware
 
-![Status](https://shields.io)
-![PHP](https://shields.io)
-![License](https://shields.io)
+![Status](https://img.shields.io/badge/status-v0.1.0--alpha-orange)
+![PHP](https://img.shields.io/badge/PHP-8.0%2B-777BB4?logo=php&logoColor=white)
+![License](https://img.shields.io/github/license/kishanparekh-techpartner/php-fpm-security-middleware?color=blue)
 
 > **Alpha Release (`v0.1.0-alpha`):** Currently undergoing UAT validation against legacy PHP applications. Validate with `CSP_REPORT_ONLY = true` before enforcing in production.
 
