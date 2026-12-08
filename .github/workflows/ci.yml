@@ -1,0 +1,20 @@
+name: CI Syntax & Secret Check
+on: [push, pull_request]
+jobs:
+  lint-and-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for accidental private keys
+        run: |
+          if find . -name "*.pem" -o -name "*.db" | grep -q .; then
+            echo "ERROR: Private key or keyring file detected in repository!"
+            exit 1
+          fi
+      - name: PHP 8.0 Syntax Check
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.0'
+      - run: find middleware public -name "*.php" -exec php -l {} +
+      - name: Verify SBOM/CBOM Generator
+        run: ./generate_sbom_cbom.sh && test -f sbom.json && test -f cbom.json

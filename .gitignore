@@ -1,0 +1,15 @@
+# Private keys, keyrings, and generated integrity files
+keys/*.pem
+keys/*.db
+keys/integrity.php
+!keys/.gitkeep
+
+# Logs, runtime caches, and user-specific overrides
+*.log
+public/.user.ini
+.DS_Store
+Thumbs.db
+
+# Generated CycloneDX SBOM/CBOM artifacts
+sbom.json
+cbom.json
