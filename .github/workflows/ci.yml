@@ -17,4 +17,4 @@ jobs:
           php-version: '8.0'
       - run: find middleware public -name "*.php" -exec php -l {} +
       - name: Verify SBOM/CBOM Generator
-        run: ./generate_sbom_cbom.sh && test -f sbom.json && test -f cbom.json
+        run: ./utils/generate_sbom_cbom.sh && test -f sbom.json && test -f cbom.json
