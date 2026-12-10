@@ -72,7 +72,11 @@ final class ResponseCspFilter
         );
 
         if ($css) {
-            $h = (string)preg_replace('/<\/head>/i', "<style nonce=\"{$nonce}\">\n" . implode("\n", $css) . "\n</style>\n</head>", $h, 1);
+            $overrides = "[style*=\"display: block\"], [style*=\"display:block\"] { display: block !important; }\n"
+                       . "[style*=\"display: inline\"], [style*=\"display:inline\"] { display: inline !important; }\n"
+                       . "[style*=\"display: flex\"], [style*=\"display:flex\"] { display: flex !important; }\n"
+                       . "[style*=\"visibility: visible\"], [style*=\"visibility:visible\"] { visibility: visible !important; }\n";
+            $h = (string)preg_replace('/<\/head>/i', "<style nonce=\"{$nonce}\">\n" . $overrides . implode("\n", $css) . "\n</style>\n</head>", $h, 1);
         }
 
         $ev = [];

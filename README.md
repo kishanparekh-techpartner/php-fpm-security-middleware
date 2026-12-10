@@ -1,10 +1,10 @@
 # PHP 8.0+ (PHP-FPM) Security & Payload Encryption Middleware
 
-![Status](https://img.shields.io/badge/status-v0.1.0--alpha-orange)
+![Status](https://img.shields.io/badge/status-v0.2.0--alpha-orange)
 ![PHP](https://img.shields.io/badge/PHP-8.0%2B-777BB4?logo=php&logoColor=white)
 ![License](https://img.shields.io/github/license/kishanparekh-techpartner/php-fpm-security-middleware?color=blue)
 
-> **Alpha Release (`v0.1.0-alpha`):** Currently undergoing UAT validation against legacy PHP applications. Validate with `CSP_REPORT_ONLY = true` before enforcing in production.
+> **Alpha Release (`v0.2.0-alpha`):** Currently undergoing UAT validation against legacy PHP applications. Validate with `CSP_REPORT_ONLY = true` before enforcing in production.
 
 Zero-dependency request/response middleware for legacy PHP 8.0+ applications running under PHP-FPM (`auto_prepend_file` + `ob_start()`).
 
@@ -69,7 +69,7 @@ This middleware is designed to assist engineering teams in meeting technical sec
 - **RBI / CERT-In VAPT Security Guidelines:** Prevents plaintext PII visibility in intercepting proxies (e.g., Burp Suite) and intermediate reverse-proxy/WAF logs.
 - **OWASP ASVS:** Implements authenticated encryption (`AES-256-GCM`), `RSA-OAEP (SHA-256)` key wrapping, and strict nonce-based CSP headers.
 
-## 7. Known Pending Issues & Roadmap (`v0.1.0-alpha`)
+## 7. Known Pending Issues & Roadmap (`v0.2.0-alpha`)
 - **`eval()` in Legacy JS:** The CSP header blocks `'unsafe-eval'` by default, and the middleware itself uses zero `eval()`, but existing legacy `.js` files calling `eval()`, `new Function()`, or string-based `setTimeout("...")` must still be remediated manually (test with `CSP_REPORT_ONLY = true` first).
 - **Large Multipart File Uploads:** Form encryption disables non-file inputs and attaches `_p` while letting `<input type="file">` submit natively; very large file uploads should still be tested against PHP `post_max_size` and `upload_max_filesize`.
 - **Legacy `ob_end_clean()` Conflicts:** Legacy download/export scripts that clear all active output buffers (`while (ob_get_level()) ob_end_clean();`) must be added to `CSP_BYPASS_SCRIPTS` in `middleware/config.php`.
