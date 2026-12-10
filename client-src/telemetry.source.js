@@ -1,138 +1,186 @@
-(async function () {
-    const _0x1 = b => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
-    const _0x2 = u => { let s = ''; new Uint8Array(u).forEach(x => s += String.fromCharCode(x)); return btoa(s); };
-    const _0x3 = s => atob(s);
+(function () {
+    'use strict';
 
-    const origOpen = XMLHttpRequest.prototype.open;
-    const origSend = XMLHttpRequest.prototype.send;
-    const origSetHdr = XMLHttpRequest.prototype.setRequestHeader;
     const origFetch = window.fetch;
+    const origXhrOpen = XMLHttpRequest.prototype.open;
+    const origXhrSend = XMLHttpRequest.prototype.send;
+    const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
 
-    const r = await origFetch.call(window, location.pathname + '?si=1', { credentials: 'same-origin' });
-    if (!r.ok) return;
-    const g = await r.json();
-    const sBytes = _0x1(g.s0);
-    let p = _0x1(g.r0);
-    if (g.f0) p = p.map((v, i) => v ^ sBytes[i % sBytes.length]);
+    const b64ToBytes = (b64) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const bytesToB64 = (buf) => {
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+    };
 
-    const sub = crypto.subtle;
-    const kRsa = await sub.importKey(_0x3('c3BraQ=='), p.buffer, { name: _0x3('UlNBLU9BRVA='), hash: _0x3('U0hBLTI1Ng==') }, false, [_0x3('ZW5jcnlwdA==')]);
-    const kSym = await sub.importKey(_0x3('cmF3'), sBytes.buffer, { name: _0x3('QUVTLUdDTQ==') }, false, [_0x3('ZGVjcnlwdA==')]);
+    const _ready = (async function () {
+        const r = await origFetch.call(window, location.pathname + '?si=1', { credentials: 'same-origin' });
+        if (!r.ok) throw new Error('Bootstrap key fetch failed: ' + r.status);
+        const g = await r.json();
+        if (!g.r0 || !g.s0) throw new Error('Empty key material from ?si=1');
 
-    async function _0x4(obj) {
-        const k = await sub.generateKey({ name: _0x3('QUVTLUdDTQ=='), length: g.kb }, true, [_0x3('ZW5jcnlwdA==')]);
-        const n0 = crypto.getRandomValues(new Uint8Array(g.ib));
-        const enc = new Uint8Array(await sub.encrypt({ name: _0x3('QUVTLUdDTQ=='), iv: n0, tagLength: g.tb }, k, new TextEncoder().encode(JSON.stringify(obj))));
-        const tLen = g.tb / 8;
-        const k0 = await sub.encrypt({ name: _0x3('UlNBLU9BRVA=') }, kRsa, await sub.exportKey(_0x3('cmF3'), k));
-        return btoa(JSON.stringify({ k0: _0x2(k0), n0: _0x2(n0), t0: _0x2(enc.slice(-tLen)), d0: _0x2(enc.slice(0, -tLen)) }));
+        const sBytes = b64ToBytes(g.s0);
+        let p = b64ToBytes(g.r0);
+        if (g.f0) p = p.map((v, i) => v ^ sBytes[i % sBytes.length]);
+
+        const sub = window.crypto.subtle;
+        const kRsa = await sub.importKey('spki', p.buffer, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+        const kSym = await sub.importKey('raw', sBytes.buffer, { name: 'AES-GCM' }, false, ['decrypt']);
+        return { g, sub, kRsa, kSym };
+    })();
+
+    async function encryptPayload(obj) {
+        const { sub, kRsa } = await _ready;
+        const aesKey = await sub.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+        const iv = window.crypto.getRandomValues(new Uint8Array(12));
+        const encoded = new TextEncoder().encode(JSON.stringify(obj));
+
+        const cipherBuf = await sub.encrypt({ name: 'AES-GCM', iv: iv, tagLength: 128 }, aesKey, encoded);
+        const cipherBytes = new Uint8Array(cipherBuf);
+        const ct = cipherBytes.slice(0, cipherBytes.length - 16);
+        const tag = cipherBytes.slice(cipherBytes.length - 16);
+
+        const rawAes = await sub.exportKey('raw', aesKey);
+        const wrappedKey = await sub.encrypt({ name: 'RSA-OAEP' }, kRsa, rawAes);
+
+        const envObj = {
+            k0: bytesToB64(wrappedKey),
+            n0: bytesToB64(iv),
+            t0: bytesToB64(tag),
+            d0: bytesToB64(ct)
+        };
+        return btoa(JSON.stringify(envObj));
     }
 
-    async function _0x5(b64) {
-        const e = JSON.parse(atob(b64)), c = _0x1(e.d0), t = _0x1(e.t0), m = new Uint8Array(c.length + t.length);
-        m.set(c); m.set(t, c.length);
-        return new TextDecoder().decode(await sub.decrypt({ name: _0x3('QUVTLUdDTQ=='), iv: _0x1(e.n0), tagLength: g.tb }, kSym, m));
+    async function decryptPayload(b64Env) {
+        const { sub, kSym } = await _ready;
+        const env = typeof b64Env === 'string' ? JSON.parse(atob(b64Env)) : b64Env;
+        const iv = b64ToBytes(env.n0);
+        const ct = b64ToBytes(env.d0 || env.c0);
+        const tag = b64ToBytes(env.t0);
+        const combined = new Uint8Array(ct.length + tag.length);
+        combined.set(ct, 0);
+        combined.set(tag, ct.length);
+
+        const plainBuf = await sub.decrypt({ name: 'AES-GCM', iv: iv, tagLength: 128 }, kSym, combined);
+        return new TextDecoder().decode(plainBuf);
     }
 
-    for (const el of document.querySelectorAll('input[data-ui-v]')) {
-        el.value = await _0x5(el.getAttribute('data-ui-v'));
-        el.removeAttribute('data-ui-v');
-    }
-
-    document.addEventListener('submit', async e => {
-        const f = e.target;
-        if (!(f instanceof HTMLFormElement) || f.dataset.uiReady) return;
+    // 1. Intercept HTML <form> submissions synchronously
+    document.addEventListener('submit', async function (e) {
+        const form = e.target;
+        if (!form || form.dataset.mwEncrypted === '1') return;
         e.preventDefault();
-        const fd = new FormData(f), o = {};
-        for (const [k, v] of fd.entries()) { if (!(v instanceof File)) o[k] = v; }
-        const packed = await _0x4(o);
-        f.querySelectorAll('input:not([type="file"]), select, textarea').forEach(el => { if (el.name) el.disabled = true; });
-        const h = document.createElement('input');
-        h.type = 'hidden'; h.name = '_p'; h.value = packed;
-        f.appendChild(h);
-        f.dataset.uiReady = '1';
-        f.submit();
+
+        const data = {};
+        const inputs = form.querySelectorAll('input, select, textarea');
+        inputs.forEach(el => {
+            if (!el.name || el.disabled || el.type === 'file' || el.type === 'submit' || el.type === 'button') return;
+            if ((el.type === 'checkbox' || el.type === 'radio') && !el.checked) return;
+            data[el.name] = el.value;
+            el.disabled = true;
+        });
+
+        const b64Env = await encryptPayload(data);
+        let hidden = form.querySelector('input[name="_p"]');
+        if (!hidden) {
+            hidden = document.createElement('input');
+            hidden.type = 'hidden';
+            hidden.name = '_p';
+            form.appendChild(hidden);
+        }
+        hidden.value = b64Env;
+        form.dataset.mwEncrypted = '1';
+        form.submit();
     }, true);
 
-    window.fetch = async function (input, init = {}) {
-        const hdrs = new Headers(init.headers || {});
-        if (init.body && typeof init.body === 'string' && (hdrs.get('Content-Type') || '').includes('application/json')) {
-            init = { ...init, body: JSON.stringify({ _p: await _0x4(JSON.parse(init.body)) }) };
+    // 2. Intercept fetch()
+    window.fetch = async function (input, init) {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (url.indexOf('?si=1') !== -1) return origFetch.apply(this, arguments);
+
+        const opts = Object.assign({}, init);
+        const method = (opts.method || (input && input.method) || 'GET').toUpperCase();
+        if (method === 'POST' && typeof opts.body === 'string') {
+            const hdrs = new Headers(opts.headers || {});
+            const ct = hdrs.get('Content-Type') || '';
+            if (ct.indexOf('application/json') !== -1) {
+                const b64Env = await encryptPayload(JSON.parse(opts.body));
+                opts.body = JSON.stringify({ _p: b64Env });
+            }
         }
-        const resp = await origFetch.call(this, input, init);
-        if ((resp.headers.get('Content-Type') || '').includes('application/json')) {
-            try {
-                const j = await resp.clone().json();
-                if (j && j._p) return new Response(await _0x5(j._p), { status: resp.status, statusText: resp.statusText, headers: resp.headers });
-            } catch {}
-        }
-        return resp;
+
+        const res = await origFetch.call(this, input, opts);
+        const clone = res.clone();
+        try {
+            const json = await clone.json();
+            if (json && json._p) {
+                const decryptedText = await decryptPayload(json._p);
+                return new Response(decryptedText, {
+                    status: res.status,
+                    statusText: res.statusText,
+                    headers: res.headers
+                });
+            }
+        } catch (_) { }
+        return res;
     };
 
-    // Safe Same-Origin XHR / jQuery $.ajax Interceptor
-    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-        this._uiUrl = new URL(url, location.href);
-        this._uiMethod = String(method || 'GET').toUpperCase();
-        this._uiHdrs = {};
-        return origOpen.call(this, method, url, ...rest);
+    // 3. Intercept XMLHttpRequest (used by jQuery $.ajax / $.post)
+    XMLHttpRequest.prototype.open = function (method, url) {
+        this._mwMethod = (method || 'GET').toUpperCase();
+        this._mwUrl = url || '';
+        this._mwHeaders = {};
+        return origXhrOpen.apply(this, arguments);
     };
+
     XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
-        if (this._uiHdrs) this._uiHdrs[k.toLowerCase()] = v;
-        return origSetHdr.call(this, k, v);
+        this._mwHeaders[k.toLowerCase()] = v;
+        return origSetHeader.apply(this, arguments);
     };
+
     XMLHttpRequest.prototype.send = function (body) {
-        const sameOrigin = this._uiUrl && this._uiUrl.origin === location.origin;
-        if (!sameOrigin) return origSend.call(this, body);
-
-        const patchResp = () => {
-            if (this.readyState === 4 && this.status >= 200 && this.status < 300) {
-                try {
-                    const rawTxt = origTextGetter ? origTextGetter.call(this) : this.responseText;
-                    const j = JSON.parse(rawTxt);
-                    if (j && j._p) {
-                        _0x5(j._p).then(dec => {
-                            Object.defineProperty(this, 'responseText', { value: dec });
-                            Object.defineProperty(this, 'response', { value: this.responseType === 'json' ? JSON.parse(dec) : dec });
-                            if (typeof this._uiOnLoad === 'function') this._uiOnLoad();
-                        });
-                        return;
-                    }
-                } catch {}
-            }
-            if (typeof this._uiOnLoad === 'function') this._uiOnLoad();
-        };
-        const origTextGetter = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText')?.get;
-        const userOnReady = this.onreadystatechange;
-        this.onreadystatechange = function (...args) {
-            if (this.readyState === 4) {
-                try {
-                    const j = JSON.parse(origTextGetter ? origTextGetter.call(this) : this.responseText);
-                    if (j && j._p) {
-                        _0x5(j._p).then(dec => {
-                            Object.defineProperty(this, 'responseText', { value: dec });
-                            Object.defineProperty(this, 'response', { value: this.responseType === 'json' ? JSON.parse(dec) : dec });
-                            if (userOnReady) userOnReady.apply(this, args);
-                            this.dispatchEvent(new Event('ui-decrypted'));
-                        });
-                        return;
-                    }
-                } catch {}
-            }
-            if (userOnReady) userOnReady.apply(this, args);
+        const xhr = this;
+        const wrapResponse = () => {
+            const origOnReady = xhr.onreadystatechange;
+            xhr.onreadystatechange = function () {
+                if (xhr.readyState === 4 && xhr.responseText) {
+                    try {
+                        const parsed = JSON.parse(xhr.responseText);
+                        if (parsed && parsed._p) {
+                            decryptPayload(parsed._p).then(plain => {
+                                Object.defineProperty(xhr, 'responseText', { value: plain });
+                                Object.defineProperty(xhr, 'response', { value: plain });
+                                if (origOnReady) origOnReady.apply(xhr, arguments);
+                            });
+                            return;
+                        }
+                    } catch (_) { }
+                }
+                if (origOnReady) origOnReady.apply(xhr, arguments);
+            };
         };
 
-        if (typeof body === 'string' && this._uiMethod === 'POST') {
-            const ct = (this._uiHdrs['content-type'] || '').toLowerCase();
-            if (ct.includes('application/json')) {
-                _0x4(JSON.parse(body)).then(p => origSend.call(this, JSON.stringify({ _p: p })));
+        if (xhr._mwMethod === 'POST' && typeof body === 'string' && xhr._mwUrl.indexOf('?si=1') === -1) {
+            const ct = xhr._mwHeaders['content-type'] || '';
+            if (ct.indexOf('application/json') !== -1) {
+                encryptPayload(JSON.parse(body)).then(b64Env => {
+                    wrapResponse();
+                    origXhrSend.call(xhr, JSON.stringify({ _p: b64Env }));
+                });
                 return;
-            }
-            if (ct.includes('application/x-www-form-urlencoded') || ct === '') {
-                const obj = Object.fromEntries(new URLSearchParams(body).entries());
-                _0x4(obj).then(p => origSend.call(this, '_p=' + encodeURIComponent(p)));
+            } else if (ct.indexOf('application/x-www-form-urlencoded') !== -1) {
+                const params = Object.fromEntries(new URLSearchParams(body));
+                encryptPayload(params).then(b64Env => {
+                    wrapResponse();
+                    origXhrSend.call(xhr, '_p=' + encodeURIComponent(b64Env));
+                });
                 return;
             }
         }
-        return origSend.call(this, body);
+
+        wrapResponse();
+        return origXhrSend.apply(this, arguments);
     };
 })();
