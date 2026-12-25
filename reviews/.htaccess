@@ -1,0 +1,12 @@
+# Apache only: no file in this folder is ever served or run through the web, even if the whole project
+# was placed inside the web root by mistake. PHP still loads files from here through auto_prepend_file
+# or include, because those read the disk directly. Needs "AllowOverride AuthConfig" (or All); without it,
+# Apache returns HTTP 500 for this folder, which still keeps it closed. Keeping this folder outside the
+# web root remains the main protection. NGINX ignores this file: see README section 2.
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+</IfModule>

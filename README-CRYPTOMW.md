@@ -98,6 +98,7 @@ npx --yes javascript-obfuscator public/ui_telemetry.src.js \
 ## 5. Configuration Flags (`middleware/config.php`)
 - `ENABLE_PAYLOAD_CRYPTO`: Set `false` to disable all encryption/decryption immediately (pure pass-through).
 - `CRYPTO_REQUIRE_ENCRYPTED`: Set `true` to reject request bodies that are not an encrypted `_p` envelope.
+- `CRYPTO_CLIENT_SCRIPT`: File name or web path of the client script. A file name is looked for next to the page and in each parent folder up to the web root.
 - `CRYPTO_GET_FORMS_AS_POST`: Set `true` to send GET forms as encrypted POST requests that PHP pages still see as GET.
 - `CRYPTO_HANDSHAKE_TOLERANCE`: Seconds the browser has to answer the handshake (default `60`).
 - `CRYPTO_SESSION_MAX_AGE`: Seconds a session key stays valid (default `28800`, 8 hours).

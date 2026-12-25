@@ -58,7 +58,8 @@ Outgoing HTTP Response (Headers + CSP Nonced / Encrypted Body)
 | **Configuration** | `middleware/config.php` | Centralizes feature toggles (`ENABLE_INPUT_SANITIZER`, `ENABLE_OUTPUT_CSP`, `ENABLE_PAYLOAD_CRYPTO`), key lengths, sensitive field names, and bypass lists. |
 | **Inbound/Outbound Crypto** | `middleware/CryptoMiddleware.php` | Manages public key bootstrap (`?si=1`), RSA-OAEP (SHA-256) key unwrapping, AES-256-GCM decryption/encryption, and sensitive `<input>` attribute masking. |
 | **Inbound Sanitizer** | `middleware/RequestSanitizer.php` | Performs single-pass recursive control-character stripping across superglobals and caches decoded JSON in `$GLOBALS['MW_JSON_BODY']`. |
-| **Helpers** | `middleware/MiddlewareUtils.php` | Derives browser name, version, system and device type from the `User-Agent` header, for display only. |
+| **Helpers** | `middleware/MiddlewareUtils.php` | Derives browser name, version, system and device type from the `User-Agent` header, for display only. Detects the response type, and turns PCRE limit failures into exceptions. |
+| **Settings** | `middleware/config.php`, `middleware/config.local.php` | Defaults, and the local values that override them. |
 | **Outbound CSP Rewriter** | `middleware/ResponseCspFilter.php` | Emits strict `Content-Security-Policy` headers with per-request nonces and refactors legacy inline styles/event handlers into nonced blocks. |
 | **Client Web Crypto Agent** | `public/ui_telemetry.src.js` | Browser-side `window.crypto.subtle` agent that unmasks the server public key, decrypts `data-ui-v` form fields on load, and transparently encrypts `<form>`, `fetch()`, and `XMLHttpRequest` payloads. |
 

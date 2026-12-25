@@ -11,12 +11,17 @@ declare(strict_types=1);
  *   style  inline style="..." attributes, which ResponseCspFilter moves into a page-level <style> block
  *   input  filter_input() and similar calls on GET or POST data, and php://input. PHP gives these the
  *          original request, so they see only the encrypted _p value
+ *   output flush(), ob_flush(), ob_end_flush() and similar calls, and a Content-Length header set by the
+ *          page. The middleware rewrites the page when output is flushed, so an early flush adds the script
+ *          tag more than once, and a fixed Content-Length cuts the rewritten page short.
+ *          See STA-10 in reviews/review-20261216.md
  *
  * Levels:
  *   HIGH   request data ($_GET, $_POST, $_REQUEST, $_COOKIE, $_SERVER, $_FILES) is inside a style
  *   CHECK  another PHP value is inside a style; find out where that value comes from
- *   BREAK  will not work with the middleware: one of the input calls above, or a fixed style text that
- *          the rewrite cannot carry over ({ or }, or an HTML entity such as &quot;)
+ *   BREAK  will not work with the middleware: one of the input or output calls above, or a fixed style text
+ *          that the rewrite cannot carry over ({ or }, or an HTML entity such as &quot;). For output in a
+ *          download or export script, adding the script to CSP_BYPASS_SCRIPTS is enough
  *
  * In styles, numeric casts and intval()/floatval()/count() are treated as safe. Not detected: styles
  * built entirely in a variable and printed as an attribute list, and styles set from JavaScript.
@@ -27,7 +32,9 @@ declare(strict_types=1);
  * Exit code: 0 = nothing found, 1 = findings, 2 = usage or read error.
  */
 
-const CHECKS       = ['style' => 'checkInlineStyles', 'input' => 'checkRawInput'];
+const CHECKS       = ['style' => 'checkInlineStyles', 'input' => 'checkRawInput', 'output' => 'checkEarlyOutput'];
+const FLUSH_CALLS  = ['flush', 'ob_flush', 'ob_end_flush', 'ob_get_flush', 'ob_implicit_flush'];
+const STA10        = 'see STA-10 in reviews/review-20261216.md';
 const EXTENSIONS   = ['php', 'phtml', 'inc', 'html', 'htm', 'tpl'];
 const SKIP_FOLDERS = ['.git', 'vendor', 'node_modules'];
 const SAFE_CALLS   = ['intval', 'floatval', 'count'];
@@ -193,6 +200,37 @@ function checkRawInput(string $source): array
         $source = is_array($arg) ? ltrim($arg[1], '\\') : '?';
         if (in_array($source, ['INPUT_COOKIE', 'INPUT_SERVER', 'INPUT_ENV'], true)) continue; // Not changed by the middleware
         $found[] = [$line, 'BREAK', "{$name}({$source}, ...) (use \$_GET or \$_POST with filter_var())"];
+    }
+    return $found;
+}
+
+/**
+ * Early flushes and fixed Content-Length headers, which break the rewrite of the whole page (STA-10).
+ *
+ * @return array<int, array{int, string, string}> [line, level, text]
+ */
+function checkEarlyOutput(string $source): array
+{
+    $found  = [];
+    $tokens = array_values(array_filter(
+        token_get_all($source),
+        static fn($t): bool => !is_array($t) || !in_array($t[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)
+    ));
+    foreach ($tokens as $i => $t) {
+        if (!is_array($t)) continue;
+        [$id, $s, $line] = $t;
+
+        if (in_array($id, [T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE], true) && preg_match('/^["\']?\s*Content-Length\s*:/i', $s)) {
+            $found[] = [$line, 'BREAK', 'Content-Length header: the rewritten page is longer or shorter (' . STA10 . ')'];
+            continue;
+        }
+
+        $name = strtolower(ltrim($s, '\\'));
+        if (!in_array($id, [T_STRING, T_NAME_FULLY_QUALIFIED], true) || !in_array($name, FLUSH_CALLS, true)) continue;
+        // Only calls of the PHP function, not methods or declarations with the same name
+        $before = $tokens[$i - 1][0] ?? null;
+        if (($tokens[$i + 1] ?? null) !== '(' || in_array($before, [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW], true)) continue;
+        $found[] = [$line, 'BREAK', "{$name}(): output sent before the page ends gets the script tag again (" . STA10 . ')'];
     }
     return $found;
 }

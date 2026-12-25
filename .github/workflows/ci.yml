@@ -1,5 +1,7 @@
 name: CI Syntax & Secret Check
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   lint-and-audit:
     runs-on: ubuntu-latest
@@ -15,6 +17,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.0'
-      - run: find middleware public -name "*.php" -exec php -l {} +
+      # One file per php -l call: given several files, PHP 8.0 checks only the first. xargs fails the step if any file fails.
+      - run: find middleware public utils -name "*.php" -print0 | xargs -0 -n1 php -l && php -l middleware/config.local.php.example
       - name: Verify SBOM/CBOM Generator
         run: ./utils/generate_sbom_cbom.sh && test -f sbom.json && test -f cbom.json

@@ -14,6 +14,7 @@ final class CryptoMiddleware
             return;
         }
         if (session_status() === PHP_SESSION_NONE) {
+            if (SESSION_NAME !== session_name()) session_name(SESSION_NAME);
             session_start(['cookie_secure' => SESSION_COOKIE_SECURE, 'cookie_httponly' => true, 'cookie_samesite' => 'Strict']);
         }
         if (DEBUG_HEADERS && !headers_sent()) header('X-App-Mode: enh');
@@ -109,7 +110,7 @@ final class CryptoMiddleware
     }
 
     /** The browser only learns that the request was bad; the reason goes to the PHP error log. */
-    private static function reject(string $reason): never
+    private static function reject(string $reason): void // Ends the request; "never" needs PHP 8.1
     {
         error_log('CryptoMiddleware rejected a request from ' . ($_SERVER['REMOTE_ADDR'] ?? '-') . ': ' . $reason);
         http_response_code(400);
@@ -137,7 +138,7 @@ final class CryptoMiddleware
     }
 
     /** Handshake step 1: public key plus a one-time challenge (server time and random value). */
-    private static function serveBootstrapInfo(): never
+    private static function serveBootstrapInfo(): void // Ends the request; "never" needs PHP 8.1
     {
         $pubPem = (string)file_get_contents(rtrim(CRYPTO_KEY_DIR, '/') . '/rsa_pub.pem');
         $pubDer = (string)base64_decode((string)preg_replace('/-----(BEGIN|END) PUBLIC KEY-----|\s+/', '', $pubPem));
@@ -166,7 +167,7 @@ final class CryptoMiddleware
     }
 
     /** Handshake step 2: the browser returns its new AES key with the challenge, all encrypted with the public key. */
-    private static function acceptSessionKey(): never
+    private static function acceptSessionKey(): void // Ends the request; "never" needs PHP 8.1
     {
         $raw = json_decode((string)file_get_contents('php://input'), true);
         if (!is_array($raw) || count($raw) !== 1 || !isset($raw['k0'])) self::reject('malformed handshake');
@@ -190,7 +191,7 @@ final class CryptoMiddleware
         self::sendJson(['i0' => self::sessionKeyId()]);
     }
 
-    private static function sendJson(array $data): never
+    private static function sendJson(array $data): void // Ends the request; "never" needs PHP 8.1
     {
         header('Content-Type: application/json; charset=UTF-8');
         header('Cache-Control: no-store');
@@ -302,19 +303,19 @@ final class CryptoMiddleware
         if (!ENABLE_PAYLOAD_CRYPTO) return $content;
         $key = self::sessionKey(); // null = no handshake yet: protected values are left empty
 
-        foreach (headers_list() as $h) {
-            if (stripos($h, 'Content-Type:') === 0 && stripos($h, 'application/json') !== false) {
-                return $key === null ? self::blankJson($content) : (string)json_encode(['_p' => self::packAesGcm($key, $content)]);
-            }
+        $type = MiddlewareUtils::responseType();
+        if ($type === 'application/json') {
+            return $key === null ? self::blankJson($content) : (string)json_encode(['_p' => self::packAesGcm($key, $content)]);
         }
+        if ($type !== 'text/html') return $content; // CSV, images, plain text and scripts are never changed
 
-        $content = (string)preg_replace_callback(
+        $content = MiddlewareUtils::regexResult(preg_replace_callback(
             '/<input\b([^>]*?)>/is',
             static function (array $m) use ($key): string {
                 $attrs = $m[1];
                 $name  = self::attribute($attrs, 'name');
                 if ($name === null) return $m[0];
-                $name = (string)preg_replace('/\[[^\]]*\]$/', '', $name); // phone[] and phone[0] are protected like phone
+                $name = MiddlewareUtils::regexResult(preg_replace('/\[[^\]]*\]$/', '', $name)); // phone[] and phone[0] are protected like phone
                 if (!in_array($name, CRYPTO_SENSITIVE_FIELDS, true)) return $m[0];
                 $attrs = ' data-ui-p' . $attrs; // Tells the script that a form with this field must be encrypted, also for GET
                 $value = (string)self::attribute($attrs, 'value');
@@ -322,21 +323,42 @@ final class CryptoMiddleware
 
                 $plainVal = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
                 $encVal   = $key === null ? '' : self::packAesGcm($key, $plainVal);
-                $attrs    = (string)preg_replace(self::attributePattern('value'), 'value="" data-ui-v="' . $encVal . '"', $attrs, 1);
+                $attrs    = MiddlewareUtils::regexResult(preg_replace(self::attributePattern('value'), 'value="" data-ui-v="' . $encVal . '"', $attrs, 1));
                 return "<input{$attrs}>";
             },
             $content
-        );
+        ));
 
+        // A page fragment loaded by AJAX has no </body>: its fields are filled by the script already in the page
+        if (stripos($content, '</body>') === false) return $content;
         if (SHOW_JAVASCRIPT_NOTICE) $content = self::addJavaScriptNotice($content, $nonce);
 
-        $scriptSrc = htmlspecialchars(CRYPTO_CLIENT_SCRIPT, ENT_QUOTES, 'UTF-8');
+        $scriptSrc = htmlspecialchars(self::clientScriptUrl(), ENT_QUOTES, 'UTF-8');
         // The script compares the key ID with its own, and reloads only pages that were requested with GET
         $state     = sprintf('data-i="%s" data-t="%d" data-g="%d" data-p="%d" data-n="%d"', self::sessionKeyId(), time(), self::$sentMethod === 'GET' ? 1 : 0, CRYPTO_GET_FORMS_AS_POST ? 1 : 0, SHOW_JAVASCRIPT_NOTICE ? 1 : 0);
         $scriptTag = "<script src=\"{$scriptSrc}\" nonce=\"{$nonce}\" {$state} defer></script>\n</body>";
-        return stripos($content, '</body>') !== false
-            ? (string)preg_replace('/<\/body>/i', $scriptTag, $content, 1)
-            : $content . "\n" . $scriptTag;
+        return MiddlewareUtils::regexResult(preg_replace_callback('/<\/body>/i', static fn(): string => $scriptTag, $content, 1));
+    }
+
+    /**
+     * A relative CRYPTO_CLIENT_SCRIPT would point into the folder of each page, such as /admin/ui_telemetry.js.
+     * So the file is looked for next to the page and then in each parent folder up to the web root.
+     */
+    private static function clientScriptUrl(): string
+    {
+        $file = CRYPTO_CLIENT_SCRIPT;
+        if ($file === '' || $file[0] === '/' || preg_match('~^[a-z][a-z0-9+.-]*:~i', $file)) return $file;
+
+        $dir  = dirname((string)($_SERVER['SCRIPT_FILENAME'] ?? ''));
+        $url  = str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/')));
+        $root = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
+        for ($i = 0; $i < 20 && is_dir($dir); $i++) {
+            if (is_file("{$dir}/{$file}")) return rtrim($url, '/') . '/' . $file;
+            if ($url === '/' || $url === '.' || $url === '' || realpath($dir) === $root) break;
+            $dir = dirname($dir);
+            $url = str_replace('\\', '/', dirname($url));
+        }
+        return '/' . $file; // Not found: the web root is the most likely place
     }
 
     /** Browsers show <noscript> content only when JavaScript is off. Page fragments without a <body> tag are left alone. */
@@ -348,12 +370,12 @@ final class CryptoMiddleware
         $notice = "\n<noscript><style nonce=\"{$nonce}\">.mw-js-notice{margin:0 0 12px;padding:12px 16px;background:#b91c1c;color:#fff;font:bold 16px/1.4 sans-serif}</style>"
                 . '<div class="mw-js-notice" role="alert">JavaScript is required. This site encrypts forms and personal data, and that feature does not work while JavaScript is turned off. '
                 . "{$effect}, and some fields, such as email or phone, may be shown empty. Please turn on JavaScript and reload the page before you submit anything.</div></noscript>";
-        return preg_replace_callback(
+        return MiddlewareUtils::regexResult(preg_replace_callback(
             '/<body\b(?:[^>"\']|"[^"]*"|\'[^\']*\')*>/i',
             static fn(array $m): string => $m[0] . $notice,
             $html,
             1
-        ) ?? $html;
+        ));
     }
 
     /** Empties protected fields in a JSON response. Other JSON is returned exactly as the application wrote it. */
