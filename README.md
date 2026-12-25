@@ -1,10 +1,10 @@
 # PHP 8.0+ (PHP-FPM) Security & Payload Encryption Middleware
 
-![Status](https://img.shields.io/badge/status-v0.2.0--alpha-orange)
+![Status](https://img.shields.io/badge/status-v0.3.0--alpha-orange)
 ![PHP](https://img.shields.io/badge/PHP-8.0%2B-777BB4?logo=php&logoColor=white)
 ![License](https://img.shields.io/github/license/kishanparekh-techpartner/php-fpm-security-middleware?color=blue)
 
-> **Alpha Release (`v0.2.0-alpha`):** Currently undergoing UAT validation against legacy PHP applications. Validate with `CSP_REPORT_ONLY = true` before enforcing in production.
+> **Alpha Release (`v0.3.0-alpha`):** Currently undergoing UAT validation against legacy PHP applications. Validate with `CSP_REPORT_ONLY = true` before enforcing in production.
 
 Zero-dependency request/response middleware for legacy PHP 8.0+ applications running under PHP-FPM (`auto_prepend_file` + `ob_start()`).
 
@@ -19,10 +19,14 @@ Legacy PHP applications often span hundreds of files with inline `<script>`, inl
 - **[SECURITY.md](SECURITY.md)** — Vulnerability reporting policy and production hardening checklist.
 
 ## 2. How to Setup & Try
-1. **Generate / Rotate RSA Key Pair (Outside Web Root):**
-   Run the rootless key setup & rotation utility (creates `keys/rsa_priv.pem` and `keys/rsa_pub.pem` with `0640` permissions):
+1. **Place the Files (Only `public/` Content Goes in the Web Root):**
+   Keep the project outside the web root, for example in `/opt/php-fpm-security-middleware`. Copy only `public/ui_telemetry.js` into the web root of your application. Never place `keys/`, `middleware/`, `client-src/`, `utils/` or `.git/` where the web server can serve them.
+
+   Then generate the RSA key pair in `keys/`. Replace `www-data` with the group PHP-FPM runs as (`apache` or `nginx` on RHEL). The `2` in `2750` makes rotated keys keep that group:
    ```bash
-   ./utils/rotate_rsa_keys.sh
+   cd /opt/php-fpm-security-middleware
+   sudo chgrp www-data keys && sudo chmod 2750 keys
+   sudo ./utils/rotate_rsa_keys.sh
    ```
 2. **Build Obfuscated Client JS (Developer Workstation with Node.js 24):**
    Compiles `client-src/telemetry.source.js` into `public/ui_telemetry.js` (Node.js is not required on production servers):
@@ -30,21 +34,82 @@ Legacy PHP applications often span hundreds of files with inline `<script>`, inl
    ./utils/obfuscate-js.sh
    ```
 3. **Configure Feature Flags (`middleware/config.php`):**
-   Toggle `ENABLE_INPUT_SANITIZER`, `ENABLE_OUTPUT_CSP`, `CSP_REPORT_ONLY`, `ENABLE_PAYLOAD_CRYPTO`, and `DEBUG_HEADERS` (`true` or `false`).
+   Set each flag to `true` or `false`. See [Feature Flags](#feature-flags) below for what each one does.
 4. **Hook into PHP-FPM:**
    Add to your PHP-FPM pool config (`/etc/php-fpm.d/www.conf`) and restart `php-fpm`:
    ```ini
-   php_admin_value[auto_prepend_file] = /path/to/php-fpm-security-middleware/middleware/bootstrap.php
+   php_admin_value[auto_prepend_file] = /opt/php-fpm-security-middleware/middleware/bootstrap.php
+   ; Cookie attributes for sessions the application starts itself
+   php_admin_flag[session.cookie_secure] = on
+   php_admin_flag[session.cookie_httponly] = on
+   php_admin_value[session.cookie_samesite] = Strict
    ```
-5. **Verify in Browser (`public/legacy_app.php`):**
-   Open `https://your-host/legacy_app.php`, submit the form, and click **Test Encrypted fetch()** / **Test Encrypted XHR** while inspecting Network traffic and View Source.
+   This is the preferred method, because no file in the web root names the middleware path. If you can only use `.user.ini`, see `public/.user.ini.RENAME-ME` and block it as shown in the next step.
+5. **Block `.user.ini` in the Web Server:**
+   PHP-FPM reads `.user.ini` from disk, but the web server would also serve it as a text file and reveal the middleware path. These rules also cover `.user.ini.RENAME-ME`.
+
+   Apache (virtual host or server configuration):
+   ```apache
+   <FilesMatch "^\.user\.ini">
+       Require all denied
+   </FilesMatch>
+   ```
+   NGINX (inside `server { }`, above other regex `location` blocks):
+   ```nginx
+   location ~ /\.user\.ini {
+       return 404;
+   }
+   ```
+   Check that `curl -i https://your-host/.user.ini` returns 403 or 404.
+6. **Other Application Cookies (Optional):**
+   The middleware sets `Secure`, `HttpOnly` and `SameSite=Strict` on the session cookie only. For cookies the application creates with `setcookie()`, Apache can add a missing `Secure` attribute with `mod_headers`:
+   ```apache
+   Header always edit Set-Cookie "(?i)^((?:(?!;\s*secure).)+)$" "$1; Secure"
+   Header edit Set-Cookie "(?i)^((?:(?!;\s*secure).)+)$" "$1; Secure"
+   ```
+   NGINX has no equivalent for FastCGI responses; its `proxy_cookie_flags` directive works only with `proxy_pass`. Set the attributes in the application there. Add `HttpOnly` only to cookies that page scripts do not read.
+7. **Verify in Browser (`public/legacy_app.php`):**
+   Open `https://your-host/legacy_app.php`, choose POST or GET at the top, submit both forms, and click the AJAX buttons while inspecting Network traffic and View Source. The page shows which method PHP saw and whether any field was readable in the address bar. **Submit Arrays** shows that array fields arrive complete and that script tags in values do not run.
+8. **Scan Legacy Pages (Optional, Offline):**
+   This script lists code that may need a change before the middleware is switched on, with file and line. It only reads files:
+   ```bash
+   php -d short_open_tag=1 utils/scan_legacy_code.php /var/www/html
+   ```
+   - `[style]`: inline `style="..."` attributes. `ResponseCspFilter` moves their text into a page-level `<style>` block, so a style built from user data can affect the whole page. `HIGH` means request data such as `$_GET` is inside, `CHECK` means another PHP value is, and `BREAK` means fixed text that the rewrite cannot carry over.
+   - `[input]`: `filter_input()` and similar calls on GET or POST data, and `php://input`. These are always `BREAK`, because they see only the encrypted `_p` value.
+
+### Feature Flags
+All flags are constants in `middleware/config.php`. `MIDDLEWARE_VERSION` in the same file holds the installed version, and `legacy_app.php` shows it.
+
+| Flag | Default | Purpose |
+| :--- | :---: | :--- |
+| `ENABLE_INPUT_SANITIZER` | `true` | Cleans request values: removes NUL bytes and trims outer spaces. |
+| `ENABLE_OUTPUT_CSP` | `true` | Sends the CSP header and rewrites inline styles and event handlers to match it. |
+| `CSP_REPORT_ONLY` | `false` | `true` makes the browser report CSP violations without blocking them. Use it for the first tests. The HTML is still rewritten. |
+| `DEBUG_HEADERS` | `false` | `true` adds the `X-App-Mode` and `X-MW-Output` response headers. For testing only. |
+| `SESSION_COOKIE_SECURE` | `true` | Sends the session cookie over HTTPS only. Set `false` only for testing over plain HTTP. |
+| `ENABLE_PAYLOAD_CRYPTO` | `true` | Encrypts forms, JSON and protected `<input>` values. `false` passes everything through unchanged. |
+| `SHOW_JAVASCRIPT_NOTICE` | `true` | With `ENABLE_PAYLOAD_CRYPTO`: shows a red notice at the top of the page when JavaScript is turned off, or when encryption cannot start (no HTTPS, unsupported browser, failed handshake). |
+| `CRYPTO_REQUIRE_ENCRYPTED` | `false` | `true` rejects request bodies that are not encrypted (HTTP 400). |
+| `CRYPTO_GET_FORMS_AS_POST` | `false` | `true` sends GET forms as encrypted POST requests, while PHP pages still see GET. |
+| `CRYPTO_REJECT_REPLAY` | `false` | `true` accepts each encrypted request only once. Reloading the result page of a POST form then gets HTTP 400. |
+| `CRYPTO_OBFUSCATE_PUBKEY` | `true` | Hides the look of the public key in the handshake. It adds no protection. |
+
+**`CRYPTO_REQUIRE_ENCRYPTED`:** Test before you enable it. `fetch()` or XHR calls that send `FormData`, `URLSearchParams` objects, XML, or JSON with `PUT`/`PATCH`/`DELETE`, and synchronous XHR calls, are not encrypted by the client and will be rejected. Uploaded file content is never encrypted, and this flag does not check query strings.
+
+**`CRYPTO_GET_FORMS_AS_POST`:** Use cautiously, because both settings have a cost.
+- **`false`:** Only GET forms with a protected `<input>` are encrypted, and they are sent in the URL as `?_p=<envelope>`. Encryption makes the URL about 1.8 times longer, so a form with a large payload may be truncated or rejected with HTTP 414. Apache and NGINX accept about 8 KB by default, which leaves roughly 4,000 characters of form data.
+- **`true`:** Every same-site GET form is sent as a POST, so the URL length is not a problem and no field appears in the URL or in web server logs. PHP turns the request back into GET before the page runs (`$_GET`, `$_REQUEST`, `REQUEST_METHOD`, `QUERY_STRING`, `REQUEST_URI`), so the legacy code does not change. Reloading or bookmarking results works differently; see section 4.
+- POST forms are always sent and received as POST, whatever this flag is set to.
+
+The other settings in the file, such as `CRYPTO_HANDSHAKE_TOLERANCE` and `CRYPTO_SESSION_MAX_AGE`, are limits and sizes. See [README-CRYPTOMW.md](README-CRYPTOMW.md).
 
 ## 3. SBOM & CBOM Summary (and Generator Script)
 Run `./utils/generate_sbom_cbom.sh` to generate CycloneDX `sbom.json` and `cbom.json` manifests.
 
 - **SBOM (Software Bill of Materials):**
   - `php-fpm` (`8.0+` with built-in `ext-openssl`, `ext-json`, `ext-pcre`) — Zero Composer/third-party PHP packages.
-  - `openssl-cli` (`1.1.1+ / 3.x`) — Key generation and RSA-OAEP-SHA256 unwrapping.
+  - `openssl-cli` (`1.1.1+ / 3.x`) — Key generation, and RSA-OAEP-SHA256 unwrapping on PHP versions before 8.5.
   - `W3C Web Crypto API` (`window.crypto.subtle`) — Native browser cryptography (zero third-party runtime JS libraries).
 - **CBOM (Cryptography Bill of Materials):**
   - **Key Transport:** `RSA-2048` with `OAEP` padding and `SHA-256` digest (`rsa_oaep_md:sha256`).
@@ -52,10 +117,29 @@ Run `./utils/generate_sbom_cbom.sh` to generate CycloneDX `sbom.json` and `cbom.
   - **CSP & Session Randomness:** 128-bit CSPRNG (`random_bytes(16)` / `crypto.getRandomValues`).
 
 ## 4. Disclaimers & Caveats
+- **No Prefilled PII Before the Handshake:** The server cannot send prefilled PII until the browser has completed the key handshake. Until then, protected `<input>` values and the same fields in JSON responses are empty. The script completes the handshake on page load and reloads a GET page once to show the values. Complete the handshake on an earlier page, such as the login page, to avoid the reload. Browsers without JavaScript, and API clients that do not perform the handshake, never receive these values.
+- **Links From Other Sites and Apps Log Users Out:** The session cookie is `SameSite=Strict`, so the browser does not send it when a user opens a link from WhatsApp, SMS, email or another site, or returns from a payment page. PHP then starts a new session, and the user has to log in again. If your application depends on such links, change `cookie_samesite` to `Lax` in `middleware/CryptoMiddleware.php` and `session.cookie_samesite` in the PHP-FPM pool. `Lax` covers links, but not pages that return with a POST, as some payment gateways do.
 - **Complements HTTPS:** Payload encryption does **not** replace TLS 1.3 (HTTPS). Always deploy over HTTPS with HSTS enabled.
 - **Buffer & Binary Endpoints:** `ob_start()` buffers `text/html` in memory; exclude binary downloads, PDFs, and image/CAPTCHA endpoints via `CSP_BYPASS_SCRIPTS` or non-HTML `Content-Type` headers.
 - **Endpoint Compromise:** Client-side JS encryption protects data in transit and HTTP logs, but cannot protect against malware or malicious extensions inside an already-compromised browser.
-- **Production Hygiene:** Set `DEBUG_HEADERS = false` and remove `public/legacy_app.php` before production rollout.
+- **Production Hygiene:** Keep `DEBUG_HEADERS = false` (the default) and remove `public/legacy_app.php` before production rollout.
+
+### Browser Support
+- **Expected to work:** Chrome, Edge and Samsung Internet based on Chromium 112 or later, Safari 16.4 or later (also on iOS), and Firefox 111 or later. So far tested only in Chromium-based browsers on desktop.
+- **Older versions:** Forms may arrive without the name and value of the clicked button.
+- **Not supported:** Opera Mini and browsers with JavaScript turned off. Forms are not sent encrypted, or not sent at all. With `SHOW_JAVASCRIPT_NOTICE = true`, a notice tells users that JavaScript is required. Set `CRYPTO_REQUIRE_ENCRYPTED = true` as well to have PHP reject their unencrypted POST forms.
+- **HTTPS is required**, also for tests from a phone. Plain HTTP works only on `http://localhost`.
+
+### Cases That May Need Per-Page Changes
+The middleware does not cover every possible case. Some applications may need corrections on individual pages, decided case by case. Examples:
+
+| Case | What happens | Suggested correction |
+| :--- | :--- | :--- |
+| **PII in links that a page builds itself**, such as `<a href="?pan=...&page=2">` (paging, sorting, "view details") | The link is not changed, so the value is readable in browser history and web server logs. | Use a POST form, or put a record ID in the link instead of the PII. |
+| **PII in the URL of an AJAX GET call**, such as `$.get('search.php', { pan: ... })` or `fetch('search.php?pan=...')` | The query string is not encrypted, so the value is readable in web server logs. | Send the call as POST with a JSON or URL-encoded body. |
+| **Bookmarked or shared search results** from a GET form with a protected `<input>`, such as a search by PAN | The form is sent as `?_p=<envelope>`, and PHP fills `$_GET` again. The URL stops working when the session key ends (HTTP 400). | Let users repeat the search, or use a record ID for links that must last. |
+| **Search pages with `CRYPTO_GET_FORMS_AS_POST = true`** | The browser made a POST, so reloading or going back to the results can ask the user to confirm resending the form. The results have no URL to bookmark, and a form on the results page that posts back to "the same URL" no longer carries the search fields. | Keep the flag off if this disturbs users, or add the search fields to that form as hidden inputs. |
+| **Pages that read input with `filter_input()`** or `php://input` | PHP gives these the original request, so they see only `_p`. | Read `$_GET` / `$_POST` (with `filter_var()`), or `mw_get_json_body()` for JSON. `utils/scan_legacy_code.php` lists these calls. |
 
 ## 5. References
 - [MDN Content Security Policy (CSP) Guide](https://mozilla.org) — Official documentation on CSP directives, dynamic nonces, and eliminating `'unsafe-inline'`.
@@ -69,8 +153,8 @@ This middleware is designed to assist engineering teams in meeting technical sec
 - **RBI / CERT-In VAPT Security Guidelines:** Prevents plaintext PII visibility in intercepting proxies (e.g., Burp Suite) and intermediate reverse-proxy/WAF logs.
 - **OWASP ASVS:** Implements authenticated encryption (`AES-256-GCM`), `RSA-OAEP (SHA-256)` key wrapping, and strict nonce-based CSP headers.
 
-## 7. Known Pending Issues & Roadmap (`v0.2.0-alpha`)
+## 7. Known Pending Issues & Roadmap (`v0.3.0-alpha`)
 - **`eval()` in Legacy JS:** The CSP header blocks `'unsafe-eval'` by default, and the middleware itself uses zero `eval()`, but existing legacy `.js` files calling `eval()`, `new Function()`, or string-based `setTimeout("...")` must still be remediated manually (test with `CSP_REPORT_ONLY = true` first).
-- **Large Multipart File Uploads:** Form encryption disables non-file inputs and attaches `_p` while letting `<input type="file">` submit natively; very large file uploads should still be tested against PHP `post_max_size` and `upload_max_filesize`.
+- **Large Multipart File Uploads:** Form encryption replaces the non-file fields with `_p` while letting `<input type="file">` submit natively; very large file uploads should still be tested against PHP `post_max_size` and `upload_max_filesize`.
 - **Legacy `ob_end_clean()` Conflicts:** Legacy download/export scripts that clear all active output buffers (`while (ob_get_level()) ob_end_clean();`) must be added to `CSP_BYPASS_SCRIPTS` in `middleware/config.php`.
-- **Multi-Tab Session Rotation:** Outbound S2C encryption uses a single per-session key (`$_SESSION['ui_s0']`); multi-tab concurrency edge cases are scheduled for `v0.2.0-beta`.
+- **Text Output:** Only `<input>` values and JSON responses are protected. Personal data that a page prints as normal text is sent as it is (over HTTPS).
