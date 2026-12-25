@@ -93,16 +93,32 @@ final class ResponseCspFilter
             );
         }
 
+        // Stamp the page's own tags first. Generated handler code is added afterwards, so it is never re-scanned.
+        $h = (string)preg_replace('/<script(?![^>]*\bnonce=)([^>]*)>/i', "<script nonce=\"{$nonce}\"$1>", $h);
+        $h = (string)preg_replace('/<style(?![^>]*\bnonce=)([^>]*)>/i', "<style nonce=\"{$nonce}\"$1>", $h);
+
         if ($ev) {
             $js = ["<script nonce=\"{$nonce}\">document.addEventListener('DOMContentLoaded',function(){"];
             foreach ($ev as $b) {
-                $js[] = "var e=document.querySelector('[data-csp-evt=\"{$b['id']}\"]');if(e)e.addEventListener('{$b['e']}',function(v){if((function(event){{$b['c']}}).call(this,v)===false)v.preventDefault();});";
+                $code = self::escapeForScriptBlock($b['c']);
+                $js[] = "var e=document.querySelector('[data-csp-evt=\"{$b['id']}\"]');if(e)e.addEventListener('{$b['e']}',function(v){if((function(event){{$code}\n}).call(this,v)===false)v.preventDefault();});";
             }
             $js[] = "});</script>\n</body>";
-            $h = (string)preg_replace('/<\/body>/i', implode("\n", $js), $h, 1);
+            $block = implode("\n", $js);
+            // A callback inserts the code literally; in a replacement string, "$1" and "\1" would be expanded.
+            $h = (string)preg_replace_callback('/<\/body>/i', static fn(): string => $block, $h, 1);
         }
 
-        $h = (string)preg_replace('/<script(?![^>]*\bnonce=)([^>]*)>/i', "<script nonce=\"{$nonce}\"$1>", $h);
-        return (string)preg_replace('/<style(?![^>]*\bnonce=)([^>]*)>/i', "<style nonce=\"{$nonce}\"$1>", $h);
+        return $h;
+    }
+
+    /**
+     * Handler code was decoded from an HTML attribute, so escaped user data in it may now hold a real
+     * "</script>", "</body>" or "<!--", which would end the script block or be taken for page markup.
+     * The added backslash has no effect on the value of a JavaScript string.
+     */
+    private static function escapeForScriptBlock(string $code): string
+    {
+        return str_replace(['</', '<!--'], ['<\\/', '<\\!--'], $code);
     }
 }

@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.3.0-alpha] - 2026-12-16
+### Security
+- The response key is no longer readable in `?si=1`. The browser now creates one session key, sends it wrapped with RSA and a one-time challenge, and both directions use it.
+- Before the handshake, protected inputs and JSON fields are sent empty, and no same-origin POST form is sent, including `form.submit()` calls.
+### Fixed
+- Protected inputs written without quotes (`name=email value=...`), or with a `data-name` or `data-value` attribute in front, are no longer sent readable.
+- Protected fields are filled again after page load (broken since v0.2.0-alpha), also for names such as `phone[]`.
+- GET forms work again. Those with a protected field, such as a search by PAN, are sent encrypted and decrypted into `$_GET`; others are sent as they are. Requests to other sites are no longer encrypted.
+- XHR handlers always see the decrypted response, also with `responseType = 'json'`. Loading the script twice no longer encrypts twice.
+- Inline event handlers holding escaped `</script>` text no longer become live scripts (`ResponseCspFilter.php`). Handler code with `$` is no longer altered.
+- Encrypted forms and jQuery URL-encoded requests keep repeated fields (`items[]`), multi-selects and the clicked button.
+### Added
+- `CRYPTO_GET_FORMS_AS_POST` flag to send GET forms as encrypted POST requests that PHP pages still see as GET (default `false`).
+- `CRYPTO_REQUIRE_ENCRYPTED` flag to reject plaintext request bodies (default `false`).
+- `CRYPTO_HANDSHAKE_TOLERANCE`, `CRYPTO_SESSION_MAX_AGE`, `CRYPTO_REJECT_REPLAY` and `CRYPTO_REQUEST_TOLERANCE` settings. Rejected requests are logged with the reason.
+- GET/POST choice, array fields, script tag checks and a `favicon.ico` in `public/legacy_app.php`.
+- `SESSION_COOKIE_SECURE` flag; the session cookie now has `Secure` by default.
+- `utils/scan_legacy_code.php`, an offline scan of legacy pages for inline styles that contain PHP values, and for `filter_input()` and `php://input`.
+- `MIDDLEWARE_VERSION` constant, shown in `public/legacy_app.php`, and a feature flag table in the README.
+- `MiddlewareUtils::browserInfo()` and `MiddlewareUtils::browserLabel()`; `public/legacy_app.php` shows the browser, its version and the device type.
+- `SHOW_JAVASCRIPT_NOTICE` flag (default `true`): a notice on the page when JavaScript is turned off or encryption cannot start.
+- Browser support list and a `SameSite=Strict` caveat in the README.
+- Install steps for file placement, `.user.ini` blocking and cookie attributes.
+### Changed
+- `fetch()` responses that are not JSON reach the page without waiting for the whole body.
+- PHP 8.5 and later decrypt the handshake without starting the `openssl` program. A handshake needs an open challenge, and a failed one uses up all open challenges of that session.
+- Malformed `_p` envelopes always get the same HTTP 400 response.
+- `DEBUG_HEADERS` defaults to `false`.
+- The encrypted request format changed: deploy `ui_telemetry.js` and the PHP files together, and clear cached copies of the script.
+
 ## [0.2.0-alpha] - 2026-12-10
 ### Added
 - Synchronous `<form>` submit interception in `telemetry.source.js` (prevents plaintext fallback on rapid submissions).

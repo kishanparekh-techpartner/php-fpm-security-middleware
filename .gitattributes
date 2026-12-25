@@ -1,0 +1,11 @@
+# Store and check out text files with LF line endings on every system, including
+# Windows with core.autocrlf=true, so a file copied to Linux or WSL runs as is
+# and a commit never shows every line of a file as changed.
+* text=auto eol=lf
+
+# Binary files: never convert
+*.ico binary
+*.png binary
+*.jpg binary
+*.gif binary
+*.pem binary

@@ -18,8 +18,8 @@ Incoming HTTP Request (HTTPS)
 └───────────────────────────────────────────────────────────┘
         │
         ├──► [2. CryptoMiddleware::handleInbound()]
-        │      • Serves obfuscated public key on ?si=1 bootstrap request
-        │      • Unwraps RSA-OAEP (SHA-256) key & decrypts AES-256-GCM (_p)
+        │      • ?si=1 handshake: receives the browser's session key (RSA-OAEP)
+        │      • Decrypts AES-256-GCM (_p) with the session key
         │      • Hydrates \$_POST, \(_REQUEST, and\)GLOBALS['MW_JSON_BODY']
         │
         ├──► [3. RequestSanitizer::handle()]
@@ -58,6 +58,7 @@ Outgoing HTTP Response (Headers + CSP Nonced / Encrypted Body)
 | **Configuration** | `middleware/config.php` | Centralizes feature toggles (`ENABLE_INPUT_SANITIZER`, `ENABLE_OUTPUT_CSP`, `ENABLE_PAYLOAD_CRYPTO`), key lengths, sensitive field names, and bypass lists. |
 | **Inbound/Outbound Crypto** | `middleware/CryptoMiddleware.php` | Manages public key bootstrap (`?si=1`), RSA-OAEP (SHA-256) key unwrapping, AES-256-GCM decryption/encryption, and sensitive `<input>` attribute masking. |
 | **Inbound Sanitizer** | `middleware/RequestSanitizer.php` | Performs single-pass recursive control-character stripping across superglobals and caches decoded JSON in `$GLOBALS['MW_JSON_BODY']`. |
+| **Helpers** | `middleware/MiddlewareUtils.php` | Derives browser name, version, system and device type from the `User-Agent` header, for display only. |
 | **Outbound CSP Rewriter** | `middleware/ResponseCspFilter.php` | Emits strict `Content-Security-Policy` headers with per-request nonces and refactors legacy inline styles/event handlers into nonced blocks. |
 | **Client Web Crypto Agent** | `public/ui_telemetry.src.js` | Browser-side `window.crypto.subtle` agent that unmasks the server public key, decrypts `data-ui-v` form fields on load, and transparently encrypts `<form>`, `fetch()`, and `XMLHttpRequest` payloads. |
 
@@ -67,6 +68,7 @@ Outgoing HTTP Response (Headers + CSP Nonced / Encrypted Body)
 
 * **Asymmetric Key Transport:** RSA-2048 (configurable via `CRYPTO_RSA_BITS`) with **OAEP padding and SHA-256** (`rsa_oaep_md:sha256`).
 * **Symmetric Authenticated Encryption:** **AES-256-GCM** (`CRYPTO_AES_KEY_BYTES = 32`) with a fresh 96-bit random IV (`CRYPTO_IV_BYTES = 12`) and 128-bit authentication tag (`CRYPTO_TAG_BYTES = 16`) per message.
+* **One Session Key, Made by the Browser:** The browser creates the AES key and sends it once, wrapped with RSA together with the server's one-time random value and time. The same key is used in both directions. Until then, protected values are sent empty.
 * **Key Rotation & Grace Window:** `rotate_rsa_keys.sh` generates keys atomically (`mktemp` + `mv`) with `0640` permissions and retains the previous private key (`rsa_priv.prev.pem`) so in-flight sessions do not fail during rotation.
 * **CSP Enforcement:** Eliminates `'unsafe-inline'` and `'unsafe-eval'` by binding dynamic per-request nonces (`random_bytes(16)`) to `<script>` and `<style>` blocks.
 
