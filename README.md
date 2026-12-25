@@ -1,10 +1,10 @@
 # PHP 8.0+ (PHP-FPM) Security & Payload Encryption Middleware
 
-![Status](https://img.shields.io/badge/status-v0.3.0--alpha-orange)
+![Status](https://img.shields.io/badge/status-v0.4.0--alpha-orange)
 ![PHP](https://img.shields.io/badge/PHP-8.0%2B-777BB4?logo=php&logoColor=white)
 ![License](https://img.shields.io/github/license/kishanparekh-techpartner/php-fpm-security-middleware?color=blue)
 
-> **Alpha Release (`v0.3.0-alpha`):** Currently undergoing UAT validation against legacy PHP applications. Validate with `CSP_REPORT_ONLY = true` before enforcing in production.
+> **Alpha Release (`v0.4.0-alpha`):** Currently undergoing UAT validation against legacy PHP applications. Validate with `CSP_REPORT_ONLY = true` before enforcing in production.
 
 Zero-dependency request/response middleware for legacy PHP 8.0+ applications running under PHP-FPM (`auto_prepend_file` + `ob_start()`).
 
@@ -20,7 +20,18 @@ Legacy PHP applications often span hundreds of files with inline `<script>`, inl
 
 ## 2. How to Setup & Try
 1. **Place the Files (Only `public/` Content Goes in the Web Root):**
-   Keep the project outside the web root, for example in `/opt/php-fpm-security-middleware`. Copy only `public/ui_telemetry.js` into the web root of your application. Never place `keys/`, `middleware/`, `client-src/`, `utils/` or `.git/` where the web server can serve them.
+   Keep the project outside the web root, for example in `/opt/php-fpm-security-middleware`. Copy only `public/ui_telemetry.js` into the web root of your application. Pages in subfolders find it there; to keep it elsewhere, set `CRYPTO_CLIENT_SCRIPT` (see [Local Settings](#local-settings-configlocalphp)). Never place `keys/`, `middleware/`, `client-src/`, `utils/` or `.git/` where the web server can serve them.
+
+   **Additional safety net on Apache (`.htaccess`):** if the whole project ends up inside the web root by mistake, the shipped `.htaccess` files still keep it closed. `middleware/`, `keys/`, `utils/`, `client-src/` and `reviews/` deny every request, so no key can be downloaded and no file there can be run directly; PHP still loads the middleware through `auto_prepend_file`, which reads the disk. The `.htaccess` in the project folder turns off folder listings and denies dot files and folders (`.git`, `.user.ini`), documentation, shell scripts, SBOM/CBOM files and examples. Only `public/` stays reachable. Know the limits:
+   - Apache reads these files only where `AllowOverride` allows it. They need `AllowOverride AuthConfig FileInfo Options=Indexes` (or `All`). With `AllowOverride None`, the Debian and Ubuntu default, Apache ignores them, and the keys can be downloaded. With only some of these permitted, Apache answers HTTP 500 for the whole project folder, so nothing leaks, but the site does not work either.
+   - NGINX, LiteSpeed configurations without `.htaccess` support, and the PHP built-in server ignore them. For NGINX, use the snippet below.
+   - They are an additional measure only. Keeping the project outside the web root remains the protection to rely on. Check with `curl -i https://your-host/<path>/keys/rsa_priv.pem`, which must return 403 or 404.
+
+   **The same safety net on NGINX:** copy `php-fpm-security-middleware.snippet` to `/etc/nginx/snippets/` and include it in each `server { }` block, above every `location ~` block (NGINX uses the first regex location that matches):
+   ```nginx
+   include snippets/php-fpm-security-middleware.snippet;
+   ```
+   Then run `nginx -t && systemctl reload nginx`. The snippet matches this project's own file names, so check it for new files after an upgrade.
 
    Then generate the RSA key pair in `keys/`. Replace `www-data` with the group PHP-FPM runs as (`apache` or `nginx` on RHEL). The `2` in `2750` makes rotated keys keep that group:
    ```bash
@@ -33,8 +44,8 @@ Legacy PHP applications often span hundreds of files with inline `<script>`, inl
    ```bash
    ./utils/obfuscate-js.sh
    ```
-3. **Configure Feature Flags (`middleware/config.php`):**
-   Set each flag to `true` or `false`. See [Feature Flags](#feature-flags) below for what each one does.
+3. **Configure Feature Flags (`middleware/config.local.php`):**
+   Set each flag to `true` or `false` in your own `config.local.php`, not in `config.php`. See [Feature Flags](#feature-flags) and [Local Settings](#local-settings-configlocalphp) below.
 4. **Hook into PHP-FPM:**
    Add to your PHP-FPM pool config (`/etc/php-fpm.d/www.conf`) and restart `php-fpm`:
    ```ini
@@ -77,17 +88,19 @@ Legacy PHP applications often span hundreds of files with inline `<script>`, inl
    ```
    - `[style]`: inline `style="..."` attributes. `ResponseCspFilter` moves their text into a page-level `<style>` block, so a style built from user data can affect the whole page. `HIGH` means request data such as `$_GET` is inside, `CHECK` means another PHP value is, and `BREAK` means fixed text that the rewrite cannot carry over.
    - `[input]`: `filter_input()` and similar calls on GET or POST data, and `php://input`. These are always `BREAK`, because they see only the encrypted `_p` value.
+   - `[output]`: `flush()`, `ob_flush()`, `ob_end_flush()` and similar calls, and a `Content-Length` header set by the page. These are always `BREAK`: an early flush adds the script tag more than once, and a fixed length cuts the rewritten page short. Remove them from HTML pages, or add download and export scripts to `CSP_BYPASS_SCRIPTS`. See STA-10 in [reviews/review-20261216.md](reviews/review-20261216.md#sta-10-medium-early-flushes-and-fixed-lengths-break-pages).
 
 ### Feature Flags
-All flags are constants in `middleware/config.php`. `MIDDLEWARE_VERSION` in the same file holds the installed version, and `legacy_app.php` shows it.
+All flags are constants with defaults in `middleware/config.php`; change them in `config.local.php`. `MIDDLEWARE_VERSION` in the same file holds the installed version, and `legacy_app.php` shows it.
 
 | Flag | Default | Purpose |
 | :--- | :---: | :--- |
-| `ENABLE_INPUT_SANITIZER` | `true` | Cleans request values: removes NUL bytes and trims outer spaces. |
+| `ENABLE_INPUT_SANITIZER` | `true` | Cleans request values: removes control characters such as NUL, and outer spaces except in `SANITIZER_NO_TRIM_FIELDS`. |
 | `ENABLE_OUTPUT_CSP` | `true` | Sends the CSP header and rewrites inline styles and event handlers to match it. |
 | `CSP_REPORT_ONLY` | `false` | `true` makes the browser report CSP violations without blocking them. Use it for the first tests. The HTML is still rewritten. |
 | `DEBUG_HEADERS` | `false` | `true` adds the `X-App-Mode` and `X-MW-Output` response headers. For testing only. |
 | `SESSION_COOKIE_SECURE` | `true` | Sends the session cookie over HTTPS only. Set `false` only for testing over plain HTTP. |
+| `SESSION_NAME` | PHP's `session.name`, normally `PHPSESSID` | Name of the session cookie. Set it to the name your application passes to `session_name()`. |
 | `ENABLE_PAYLOAD_CRYPTO` | `true` | Encrypts forms, JSON and protected `<input>` values. `false` passes everything through unchanged. |
 | `SHOW_JAVASCRIPT_NOTICE` | `true` | With `ENABLE_PAYLOAD_CRYPTO`: shows a red notice at the top of the page when JavaScript is turned off, or when encryption cannot start (no HTTPS, unsupported browser, failed handshake). |
 | `CRYPTO_REQUIRE_ENCRYPTED` | `false` | `true` rejects request bodies that are not encrypted (HTTP 400). |
@@ -104,6 +117,16 @@ All flags are constants in `middleware/config.php`. `MIDDLEWARE_VERSION` in the 
 
 The other settings in the file, such as `CRYPTO_HANDSHAKE_TOLERANCE` and `CRYPTO_SESSION_MAX_AGE`, are limits and sizes. See [README-CRYPTOMW.md](README-CRYPTOMW.md).
 
+### Local Settings (`config.local.php`)
+Keep your own values in `middleware/config.local.php`, so that an upgrade can replace `config.php` without losing them. Start from the example:
+```bash
+cp middleware/config.local.php.example middleware/config.local.php
+```
+- Use `define()` with the names from `config.php`, and keep only the lines you change. `config.php` loads this file first, and its own values are only defaults. A list, such as `CRYPTO_SENSITIVE_FIELDS`, replaces the default list completely.
+- Git ignores `config.local.php`. Back it up with the rest of the server configuration.
+- **`SANITIZER_NO_TRIM_FIELDS`:** names of fields whose outer spaces are kept, because the value must arrive exactly as typed, such as a password with a space at the end. The default list holds common names: `password`, `passwd`, `pwd`, `pass`, `passphrase`, `secret`, `current_password`, `old_password`, `new_password`, `confirm_password`, `password_confirmation`, `pin`, `otp` and `security_answer`. Names match at any nesting level (`user[password]`, JSON) and in any letter case. Add the names your application uses. Control characters are still removed.
+- **`CRYPTO_CLIENT_SCRIPT`:** a file name, such as the default `ui_telemetry.js`, is looked for next to the page and then in each parent folder up to the web root. Give a path from the web root, such as `/assets/ui_telemetry.js`, if the file is somewhere else or the lookup cannot find it, for example behind URL rewriting.
+
 ## 3. SBOM & CBOM Summary (and Generator Script)
 Run `./utils/generate_sbom_cbom.sh` to generate CycloneDX `sbom.json` and `cbom.json` manifests.
 
@@ -119,8 +142,13 @@ Run `./utils/generate_sbom_cbom.sh` to generate CycloneDX `sbom.json` and `cbom.
 ## 4. Disclaimers & Caveats
 - **No Prefilled PII Before the Handshake:** The server cannot send prefilled PII until the browser has completed the key handshake. Until then, protected `<input>` values and the same fields in JSON responses are empty. The script completes the handshake on page load and reloads a GET page once to show the values. Complete the handshake on an earlier page, such as the login page, to avoid the reload. Browsers without JavaScript, and API clients that do not perform the handshake, never receive these values.
 - **Links From Other Sites and Apps Log Users Out:** The session cookie is `SameSite=Strict`, so the browser does not send it when a user opens a link from WhatsApp, SMS, email or another site, or returns from a payment page. PHP then starts a new session, and the user has to log in again. If your application depends on such links, change `cookie_samesite` to `Lax` in `middleware/CryptoMiddleware.php` and `session.cookie_samesite` in the PHP-FPM pool. `Lax` covers links, but not pages that return with a POST, as some payment gateways do.
+- **The Middleware Starts the Session (Assumption):** The session starts before the application runs, with the name in `SESSION_NAME` and `SameSite=Strict`, which VAPT reviews usually require. An application that calls `session_name()` with another name gets a warning and finds no existing logins, so set `SESSION_NAME` to that name in `config.local.php`. Its own `session_name()` call then still logs a harmless warning. Session settings that the application passes to its own `session_start()` call do not apply, because the session is already open. See STA-7 in [reviews/review-20261216.md](reviews/review-20261216.md#sta-7-high-the-middleware-takes-over-the-session).
 - **Complements HTTPS:** Payload encryption does **not** replace TLS 1.3 (HTTPS). Always deploy over HTTPS with HSTS enabled.
-- **Buffer & Binary Endpoints:** `ob_start()` buffers `text/html` in memory; exclude binary downloads, PDFs, and image/CAPTCHA endpoints via `CSP_BYPASS_SCRIPTS` or non-HTML `Content-Type` headers.
+- **Buffer & Binary Endpoints:** Only `text/html` and `application/json` responses are changed. Other responses, such as CSV, PDF and images, pass through unchanged, but `ob_start()` still holds every response in memory until it ends; add large downloads and image/CAPTCHA endpoints to `CSP_BYPASS_SCRIPTS`.
+- **Very Large or Malformed HTML:** If PHP's regular expression limits are reached while a page is rewritten, the visitor gets HTTP 500 with a short "Internal error" message, a reference and the time, instead of a page that bypasses the CSP rewrite or shows protected values as plain text. The PHP error log has the address and the reason under the same reference. Raise `pcre.backtrack_limit` if this happens for a valid page.
+- **CSP Does Not Stop HTML Injection:** Every `<script>`, `<style>` and `on*` attribute in the page output gets the nonce, whether the application or an attacker put it there. The CSP header therefore does not protect against reflected or stored XSS in HTML output; the application must still escape what it prints. Approving only known scripts is not a goal for now.
+- **Inline Styles:** `style="..."` values are moved into a page-level `<style>` block as they are. A style value that contains `}` can therefore restyle the rest of the page. Keep user data out of `style` attributes; `utils/scan_legacy_code.php` lists them as `[style]`. Escaping `}` is not a goal for now.
+- **Inline Event Handlers:** All `on*` attributes, such as `onclick`, `oninput` and `<body onload>`, are moved into one nonce script that runs when the page has loaded. An event that fires before that, such as an image that finishes loading early, does not reach its handler.
 - **Endpoint Compromise:** Client-side JS encryption protects data in transit and HTTP logs, but cannot protect against malware or malicious extensions inside an already-compromised browser.
 - **Production Hygiene:** Keep `DEBUG_HEADERS = false` (the default) and remove `public/legacy_app.php` before production rollout.
 
@@ -153,8 +181,10 @@ This middleware is designed to assist engineering teams in meeting technical sec
 - **RBI / CERT-In VAPT Security Guidelines:** Prevents plaintext PII visibility in intercepting proxies (e.g., Burp Suite) and intermediate reverse-proxy/WAF logs.
 - **OWASP ASVS:** Implements authenticated encryption (`AES-256-GCM`), `RSA-OAEP (SHA-256)` key wrapping, and strict nonce-based CSP headers.
 
-## 7. Known Pending Issues & Roadmap (`v0.3.0-alpha`)
+## 7. Known Pending Issues & Roadmap (`v0.4.0-alpha`)
 - **`eval()` in Legacy JS:** The CSP header blocks `'unsafe-eval'` by default, and the middleware itself uses zero `eval()`, but existing legacy `.js` files calling `eval()`, `new Function()`, or string-based `setTimeout("...")` must still be remediated manually (test with `CSP_REPORT_ONLY = true` first).
 - **Large Multipart File Uploads:** Form encryption replaces the non-file fields with `_p` while letting `<input type="file">` submit natively; very large file uploads should still be tested against PHP `post_max_size` and `upload_max_filesize`.
 - **Legacy `ob_end_clean()` Conflicts:** Legacy download/export scripts that clear all active output buffers (`while (ob_get_level()) ob_end_clean();`) must be added to `CSP_BYPASS_SCRIPTS` in `middleware/config.php`.
 - **Text Output:** Only `<input>` values and JSON responses are protected. Personal data that a page prints as normal text is sent as it is (over HTTPS).
+- **One Request at a Time per Session:** PHP keeps the session locked until the page ends, so parallel requests from one user wait for each other. The middleware does not close the session early, because legacy pages that start the session only if `$_SESSION` is not set would then lose what they store, such as a login.
+- **Build Tools:** `utils/obfuscate-js.sh` and the CI workflow use the latest stable releases of their tools instead of pinned versions.

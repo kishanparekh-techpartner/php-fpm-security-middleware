@@ -1,0 +1,30 @@
+# php-fpm-security-middleware: NGINX equivalent of the shipped .htaccess files.
+# An additional measure for a project folder placed inside the web root by mistake. Keeping it outside the
+# web root remains the main protection.
+#
+# Copy to /etc/nginx/snippets/ and include it in each server { } block, ABOVE every "location ~" block:
+#     include snippets/php-fpm-security-middleware.snippet;
+# NGINX uses the first regex location that matches, so a "location ~ \.php$" placed earlier would run
+# the middleware files instead of blocking them. Then run: nginx -t && systemctl reload nginx
+#
+# The rules match this project's own file names, wherever the project folder sits, so that folders of the
+# application with the same names (utils/, keys/) keep working. Add new project files here when upgrading.
+# Folder listings stay off as long as "autoindex on" is not set.
+
+# Dot files and folders: .git, .github, .htaccess, .user.ini, .env (/.well-known/ stays reachable)
+location ~ /\.(?!well-known(?:/|$)) { return 404; }
+
+# Private keys and key stores, anywhere
+location ~* \.(?:pem|key|db)$ { return 404; }
+
+# Middleware, tools, client source and review notes of this project
+location ~ /middleware/(?:bootstrap|config|config\.local|CryptoMiddleware|MiddlewareUtils|RequestSanitizer|ResponseCspFilter)\.php(?:\.example)?$ { return 404; }
+location ~ /keys/(?:integrity\.php|\.gitkeep)$ { return 404; }
+location ~ /utils/(?:scan_legacy_code\.php|rotate_rsa_keys\.sh|obfuscate-js\.sh|generate_sbom_cbom\.sh)$ { return 404; }
+location ~ /client-src/ { return 404; }
+location ~ /reviews/review-[0-9]{8}\.md$ { return 404; }
+
+# Project documentation and generated SBOM/CBOM files
+location ~ /(?:README(?:-CRYPTOMW)?|ARCHITECTURE|CHANGELOG|CONTRIBUTING|SECURITY)\.md$ { return 404; }
+location ~ /(?:sbom|cbom)\.json$ { return 404; }
+location ~ /LICENSE$ { return 404; }

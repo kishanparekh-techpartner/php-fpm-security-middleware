@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.4.0-alpha] - 2026-12-25
+### Fixed
+- CSV, images, plain text and other non-HTML responses are no longer changed. Page fragments without `</body>` no longer get the script tag; the script in the page fills their protected fields (STA-3).
+- A submit that the page cancels, for example after failed validation, is no longer sent. Pages that stop the event from reaching other handlers still get their form sent encrypted (STA-4).
+- The client script is found from pages in subfolders (STA-8).
+- When a regular expression hits PHP's limit, the page is no longer blank: the visitor gets HTTP 500 with a short message and a reference, and the reason is logged under that reference (STA-12).
+- Every `on*` attribute is converted, not only five, and an element with several handlers keeps all of them. `data-onclick` and text inside other attributes are no longer taken for handlers. `<body onload>` and similar handlers run on the window (STA-11).
+- `$` and `\` in inline `style` attributes are no longer changed or lost when the styles are moved into the page's `<style>` block (STA-6).
+- PHP 8.0 compatibility: four internal functions used the PHP 8.1 `never` return type.
+- Passwords and other fields in `SANITIZER_NO_TRIM_FIELDS` keep their outer spaces (STA-14).
+- `formaction`, `formmethod`, `formenctype` and `formtarget` on the clicked button are honoured (STA-16). Older browsers no longer drop the clicked button's name and value.
+### Added
+- `middleware/config.local.php` for local settings that override `config.php` and survive upgrades, with `config.local.php.example`.
+- `SANITIZER_NO_TRIM_FIELDS` setting.
+- `utils/scan_legacy_code.php` flags early flushes and `Content-Length` headers set by pages (`[output]`, STA-10).
+- `SESSION_NAME` setting for applications that use their own session cookie name (STA-7).
+- `.htaccess` files for Apache as an additional measure if the project is placed inside the web root by mistake: `middleware/`, `keys/`, `utils/`, `client-src/` and `reviews/` deny all requests, and the project folder blocks listings, dot files and folders, documentation and scripts (SEC-4).
+- `php-fpm-security-middleware.snippet`, the same protection for NGINX.
+- CI checks every PHP file (PHP 8.0 checked only the first) and runs with read-only repository permissions.
+### Documented
+- The CSP header does not stop HTML injection, inline styles are moved as they are, and sessions stay locked for the whole request (README section 4 and 7).
+
 ## [0.3.0-alpha] - 2026-12-16
 ### Security
 - The response key is no longer readable in `?si=1`. The browser now creates one session key, sends it wrapped with RSA and a one-time challenge, and both directions use it.

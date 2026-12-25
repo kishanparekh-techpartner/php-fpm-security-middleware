@@ -1,0 +1,27 @@
+# Apache only, and only matters if the whole project folder was placed inside the web root by mistake.
+# The folders middleware/, keys/, utils/, client-src/ and reviews/ have their own deny-all .htaccess.
+# Keeping everything except the client script outside the web root remains the main protection.
+# NGINX ignores this file: see README section 2.
+
+# No folder listings. Needs "AllowOverride Options" (or All); where Options may not be overridden, Apache
+# answers HTTP 500 for everything below this folder. Delete this line in that case.
+Options -Indexes
+
+# Project files that are never meant for a browser: dot files (.user.ini, .gitignore), documentation,
+# scripts, generated SBOM/CBOM, examples, keys and logs. Needs "AllowOverride AuthConfig" (or All).
+<FilesMatch "^\.|\.(md|sh|json|ya?ml|example|pem|key|db|log|ini|bak|dist)$|^LICENSE$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# Dot folders such as .git and .github, which FilesMatch cannot cover. Needs "AllowOverride FileInfo" (or All);
+# without it, Apache answers HTTP 500 for everything below this folder. Skipped if mod_rewrite is not loaded.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule (^|/)\.(?!well-known(/|$)) - [F]
+</IfModule>

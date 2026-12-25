@@ -29,22 +29,30 @@ final class RequestSanitizer
         }
     }
 
-    private static function clean(mixed $v): mixed
+    /** Removes control characters everywhere, and outer spaces except in SANITIZER_NO_TRIM_FIELDS (such as passwords). */
+    private static function clean(mixed $v, bool $trim = true): mixed
     {
         if (is_array($v)) {
             $out = [];
             foreach ($v as $k => $val) {
                 $cleanKey = is_string($k) ? (string)preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $k) : $k;
-                $out[$cleanKey] = self::clean($val);
+                $out[$cleanKey] = self::clean($val, $trim && !self::isNoTrimField($cleanKey));
             }
             return $out;
         }
         if (is_string($v)) {
             $v = str_replace("\0", '', $v);
             $v = (string)preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $v);
-            return trim($v);
+            return $trim ? trim($v) : $v;
         }
         return $v;
+    }
+
+    private static function isNoTrimField(int|string $name): bool
+    {
+        static $names = null;
+        $names ??= array_map('strtolower', defined('SANITIZER_NO_TRIM_FIELDS') ? SANITIZER_NO_TRIM_FIELDS : []);
+        return is_string($name) && in_array(strtolower($name), $names, true);
     }
 }
 

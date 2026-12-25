@@ -63,6 +63,26 @@ final class MiddlewareUtils
         return $info;
     }
 
+    /** The media type of the response, such as "text/html", in lower case. PHP sends default_mimetype when the page set none. */
+    public static function responseType(): string
+    {
+        $type = (string)ini_get('default_mimetype');
+        foreach (headers_list() as $h) {
+            if (stripos($h, 'Content-Type:') === 0) $type = substr($h, 13);
+        }
+        return strtolower(trim(explode(';', $type)[0]));
+    }
+
+    /**
+     * preg_replace() and preg_replace_callback() return null when PCRE hits its backtracking or recursion limit.
+     * A (string) cast would turn that into an empty page, so this throws instead.
+     */
+    public static function regexResult(?string $result): string
+    {
+        if ($result === null) throw new RuntimeException('regular expression failed: ' . preg_last_error_msg());
+        return $result;
+    }
+
     /** One line for a page, such as "Chrome 143 on Android (Mobile)". */
     public static function browserLabel(?string $userAgent = null): string
     {

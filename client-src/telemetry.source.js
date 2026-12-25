@@ -168,7 +168,7 @@
     }
 
     /** Puts protected values into their fields. If the server had to leave them empty, loads the page once more. */
-    async function fillFields() {
+    async function fillFields(mayReload = true) {
         let isEmpty = false;
         for (const el of document.querySelectorAll('input[data-ui-v]')) {
             try {
@@ -181,48 +181,84 @@
         }
         if (!isEmpty) {
             sessionStorage.removeItem('ui_r');
-        } else if (tag && tag.dataset.g === '1' && sessionStorage.getItem('ui_r') !== location.href) {
+        } else if (mayReload && tag && tag.dataset.g === '1' && sessionStorage.getItem('ui_r') !== location.href) {
             sessionStorage.setItem('ui_r', location.href); // Once only, so blocked cookies cannot cause a loop
             location.reload();
         }
     }
-    window._uiT = () => { settled.then(fillFields).catch(err => console.error(err)); };
+    window._uiT = () => { settled.then(() => fillFields(false)).catch(err => console.error(err)); };
+
+    // Page fragments loaded by AJAX get no script tag, so their protected fields are filled when they appear
+    const hasProtectedValue = (node) => node.nodeType === 1 && (node.matches('input[data-ui-v]') || !!node.querySelector('input[data-ui-v]'));
+    new MutationObserver(records => {
+        if (records.some(r => Array.from(r.addedNodes).some(hasProtectedValue))) window._uiT();
+    }).observe(document.documentElement, { childList: true, subtree: true });
 
     // ---- 1. HTML forms: nothing is sent before the handshake is complete
     const submitting = new WeakSet();
-    // Attributes, because a field named "method" or "action" hides the form property
-    const methodOf = (form) => {
-        const method = (form.getAttribute('method') || '').toLowerCase();
+    // Attributes, because a field named "method" or "action" hides the form property. As in the browser, the
+    // clicked button's formaction, formmethod, formenctype and formtarget take precedence over the form's own.
+    const attrOf = (form, submitter, name) =>
+        submitter && submitter.hasAttribute('form' + name) ? submitter.getAttribute('form' + name) : form.getAttribute(name);
+    const methodOf = (form, submitter) => {
+        const method = (attrOf(form, submitter, 'method') || '').toLowerCase();
         return method === 'post' || method === 'dialog' ? method : 'get';
     };
     const getAsPost = !!tag && tag.dataset.p === '1'; // CRYPTO_GET_FORMS_AS_POST
-    const isProtected = (form) => {
-        if (!isSameOrigin(form.getAttribute('action') || location.href)) return false;
-        const method = methodOf(form);
+    const isProtected = (form, submitter) => {
+        if (!isSameOrigin(attrOf(form, submitter, 'action') || location.href)) return false;
+        const method = methodOf(form, submitter);
         if (method === 'post' || (method === 'get' && getAsPost)) return true;
         // A GET form is encrypted only if PHP marked one of its fields as protected; other search URLs stay readable
         return method === 'get' && Array.from(document.querySelectorAll('input[data-ui-p]')).some(el => el.form === form);
     };
+    // Safari before 16.4, Chrome before 112 and Firefox before 111 ignore the clicked button in new FormData(form, button)
+    const formDataTakesSubmitter = (() => {
+        try {
+            const form = document.createElement('form');
+            const button = form.appendChild(document.createElement('button'));
+            button.name = 'x';
+            return new FormData(form, button).has('x');
+        } catch (_) { return false; }
+    })();
 
-    document.addEventListener('submit', function (e) {
-        if (!(e.target instanceof HTMLFormElement) || !isProtected(e.target)) return;
-        e.preventDefault();
-        sendForm(e.target, e.submitter);
+    // Runs before every handler of the page. The browser is stopped from sending the fields as they are, while the
+    // page's handlers still decide: if one cancels the submit, for example after failed validation, nothing is sent.
+    window.addEventListener('submit', function (e) {
+        const form = e.target;
+        if (!(form instanceof HTMLFormElement) || !isProtected(form, e.submitter)) return;
+        let isCancelled = e.defaultPrevented;
+        Event.prototype.preventDefault.call(e);
+        Object.defineProperty(e, 'defaultPrevented', { configurable: true, get: () => isCancelled });
+        Object.defineProperty(e, 'preventDefault', { configurable: true, value: () => { isCancelled = true; } });
+        Object.defineProperty(e, 'returnValue', { configurable: true, get: () => !isCancelled, set: v => { if (v === false) isCancelled = true; } });
+        // onsubmit="return false" cancels without calling preventDefault()
+        const inline = form.onsubmit;
+        if (typeof inline === 'function') {
+            form.onsubmit = function () {
+                const result = inline.apply(this, arguments);
+                if (result === false) isCancelled = true;
+                return result;
+            };
+        }
+        const submitter = e.submitter;
+        setTimeout(() => { // After every handler has run, also if one stopped the event from reaching the others
+            if (typeof inline === 'function') form.onsubmit = inline;
+            if (!isCancelled) sendForm(form, submitter);
+        }, 0);
     }, true);
 
     HTMLFormElement.prototype.submit = function () {
-        if (isProtected(this)) sendForm(this, null); else origSubmit.call(this);
+        if (isProtected(this, null)) sendForm(this, null); else origSubmit.call(this);
     };
 
     // The browser reads these attributes while submit() runs, so they can be put back right after
-    function submitAsPost(form) {
-        const url = new URL(form.getAttribute('action') || location.href, document.baseURI);
-        url.search = ''; // A GET form replaces the query string of its action
-        const changes = { action: url.href, method: 'post', enctype: 'application/x-www-form-urlencoded' };
-        const before = Object.keys(changes).map(name => [name, form.getAttribute(name)]);
-        Object.keys(changes).forEach(name => form.setAttribute(name, changes[name]));
+    function withAttributes(form, changes, action) {
+        const names = Object.keys(changes).filter(name => changes[name] !== form.getAttribute(name));
+        const before = names.map(name => [name, form.getAttribute(name)]);
+        names.forEach(name => { if (changes[name] === null) form.removeAttribute(name); else form.setAttribute(name, changes[name]); });
         try {
-            origSubmit.call(form);
+            action();
         } finally {
             before.forEach(([name, value]) => { if (value === null) form.removeAttribute(name); else form.setAttribute(name, value); });
         }
@@ -234,8 +270,10 @@
         try {
             // The browser's own field list: keeps repeated names, multi-selects and the clicked button
             const fields = new URLSearchParams();
-            const isGet = methodOf(form) === 'get';
-            new FormData(form, submitter).forEach((value, name) => {
+            const isGet = methodOf(form, submitter) === 'get';
+            const data = new FormData(form, submitter);
+            if (submitter && submitter.name && !formDataTakesSubmitter) data.append(submitter.name, submitter.value);
+            data.forEach((value, name) => {
                 if (typeof value === 'string') fields.append(name, value);
                 else if (isGet) fields.append(name, value.name); // As the browser does: a GET form sends only the file name
             });
@@ -252,7 +290,15 @@
                 });
                 ev.formData.set('_p', b64Env);
             }, { once: true });
-            if (isGet && getAsPost) submitAsPost(form); else origSubmit.call(form);
+
+            // form.submit() ignores the clicked button, so its overrides are copied to the form while it is sent
+            const changes = ['action', 'method', 'enctype', 'target'].reduce((all, name) => Object.assign(all, { [name]: attrOf(form, submitter, name) }), {});
+            if (isGet && getAsPost) {
+                const url = new URL(changes.action || location.href, document.baseURI);
+                url.search = ''; // A GET form replaces the query string of its action
+                Object.assign(changes, { action: url.href, method: 'post', enctype: 'application/x-www-form-urlencoded' });
+            }
+            withAttributes(form, changes, () => origSubmit.call(form));
         } catch (err) {
             console.error('Form was not sent:', err);
             window.alert('The form was not sent because the secure session could not be started. Please try again.');

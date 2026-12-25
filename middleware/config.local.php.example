@@ -1,0 +1,15 @@
+<?php
+declare(strict_types=1);
+
+// Local settings for this installation. Copy this file to config.local.php in the same folder and
+// keep only the lines you change. config.php loads it first, so these values win over its defaults,
+// and upgrading the middleware never overwrites it. config.local.php is not tracked by Git.
+//
+// Use define(), with the same names as in config.php. An array replaces the default list completely.
+
+// define('CSP_REPORT_ONLY', true);
+// define('CRYPTO_REQUIRE_ENCRYPTED', true);
+// define('SESSION_NAME', 'APPSESSID'); // The name your application gives session_name()
+// define('CRYPTO_CLIENT_SCRIPT', '/assets/ui_telemetry.js');
+// define('CRYPTO_SENSITIVE_FIELDS', ['username', 'email', 'pan', 'aadhaar', 'mobile']);
+// define('SANITIZER_NO_TRIM_FIELDS', ['password', 'pin', 'otp', 'txn_password']);
